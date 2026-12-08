@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Admin account check: supports custom claim `admin == true`
+    // OR the studio owner's verified email address (update to your Firebase Auth admin email).
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        (
+          request.auth.token.email != null &&
+          request.auth.token.email_verified == true &&
+          request.auth.token.email in [
+            "deepdigitalstudiorewa@gmail.com",
+            "admin@deepdigitalstudio.in"
+          ]
+        )
+      );
+    }
+
+    // Public can read live blocked dates (no PII stored here: only date, reason, ceremony, status)
+    match /blockedDates/{dateId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Public can read live studio fees & package pricing
+    match /fees/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Public can read synced YouTube videos & gallery display overrides (hide/feature/reorder)
+    match /videos/{videoId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /mediaMeta/{mediaId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Bookings contain customer names, phones, and event totals -> strictly admin-only
+    match /bookings/{bookingId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Rate-limit counters, notification logs, and private album face indexes -> admin/server only
+    match /rateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
+    match /notificationLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /albumPhotos/{photoId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

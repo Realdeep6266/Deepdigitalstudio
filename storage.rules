@@ -1,0 +1,34 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.token.admin == true ||
+        (
+          request.auth.token.email != null &&
+          request.auth.token.email_verified == true &&
+          request.auth.token.email in [
+            "deepdigitalstudiorewa@gmail.com",
+            "admin@deepdigitalstudio.in"
+          ]
+        )
+      );
+    }
+
+    // Private client albums for AI Face Search — never publicly readable; only signed URLs for matched faces
+    match /private-albums/{allPaths=**} {
+      allow read, write: if isAdmin();
+    }
+
+    // Public portfolio assets if hosted in Storage
+    match /public-portfolio/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Never allow public/guest selfie uploads to persist in Storage
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
