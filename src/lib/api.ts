@@ -1,5 +1,20 @@
-import { collection, doc, onSnapshot } from 'firebase/firestore';
-import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  setDoc,
+} from 'firebase/firestore';
+import {
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import type {
   AssetsManifest,
@@ -462,13 +477,41 @@ export function getSavedAdminSession(): { token: string; email: string } | null 
   return null;
 }
 
+function formatFirebaseAuthError(err: unknown): Error {
+  const code = typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: string }).code || '')
+    : '';
+  switch (code) {
+    case 'auth/configuration-not-found':
+    case 'auth/operation-not-allowed':
+      return new Error(
+        'Firebase Authentication abhi enable nahi hai. Firebase Console → Authentication → "Get started" click karein, Sign-in method me "Email/Password" enable karein, aur Users tab me admin account add karein.'
+      );
+    case 'auth/user-not-found':
+      return new Error(
+        'Ye admin email Firebase Authentication Users me nahi mila. Firebase Console → Authentication → Users me account add karein.'
+      );
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return new Error('Galat email ya password. Kripya apna Firebase Admin password check karein.');
+    case 'auth/too-many-requests':
+      return new Error('Bahut zyada login attempts ho gaye hain. Kuch der baad dobara try karein.');
+    default:
+      return err instanceof Error ? err : new Error('Login failed');
+  }
+}
+
 export async function adminLogin(email: string, password: string) {
   if (isFirebaseConfigured && auth) {
-    const cred = await signInWithEmailAndPassword(auth, email, password);
-    const token = await cred.user.getIdToken();
-    sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
-    sessionStorage.setItem(ADMIN_EMAIL_KEY, cred.user.email || email);
-    return { token, email: cred.user.email || email };
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email, password);
+      const token = await cred.user.getIdToken();
+      sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+      sessionStorage.setItem(ADMIN_EMAIL_KEY, cred.user.email || email);
+      return { token, email: cred.user.email || email };
+    } catch (err) {
+      throw formatFirebaseAuthError(err);
+    }
   }
 
   const res = await fetch(apiUrl('/api/admin/login'), {
@@ -494,26 +537,112 @@ export async function adminLogout() {
 }
 
 async function getFreshAdminToken(fallbackToken: string): Promise<string> {
-  if (isFirebaseConfigured && auth?.currentUser) {
-    return auth.currentUser.getIdToken();
+  if (isFirebaseConfigured && auth) {
+    await auth.authStateReady();
+    if (auth.currentUser) {
+      return auth.currentUser.getIdToken();
+    }
   }
   return fallbackToken;
 }
 
+export async function isAdminEmailVerified(): Promise<boolean> {
+  if (!isFirebaseConfigured || !auth) return true;
+  await auth.authStateReady();
+  return auth.currentUser ? auth.currentUser.emailVerified : true;
+}
+
+export async function sendAdminVerificationEmail(): Promise<void> {
+  if (!isFirebaseConfigured || !auth) return;
+  await auth.authStateReady();
+  if (auth.currentUser && !auth.currentUser.emailVerified) {
+    await sendEmailVerification(auth.currentUser);
+  }
+}
+
+function csvEscapeCell(val: unknown): string {
+  const s = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function buildBookingsCsvClient(bookings: BookingRecord[]): string {
+  const headers = [
+    'Booking ID',
+    'Created At',
+    'Status',
+    'Name',
+    'Phone',
+    'Email',
+    'Venue',
+    'Package',
+    'Payment Option',
+    'Drone Included',
+    'Function Dates',
+    'Total INR',
+  ];
+  const rows = bookings.map((b) => [
+    b.id,
+    b.createdAt,
+    b.status,
+    b.name,
+    b.phone,
+    b.email || '',
+    b.venue || '',
+    b.packageName,
+    b.paymentOption,
+    b.includeDrone ? 'Yes' : 'No',
+    (b.functionDates || []).map((f) => `${f.ceremonyLabel}: ${f.date}`).join(' | '),
+    b.totalAmount,
+  ]);
+  return [headers, ...rows].map((row) => row.map(csvEscapeCell).join(',')).join('\n');
+}
+
+async function fetchAdminDashboardFromFirestore() {
+  if (!db) throw new Error('Firestore not configured');
+  const [bookingsSnap, datesSnap, feesSnap, logsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'bookings'), orderBy('createdAt', 'desc'))),
+    getDocs(collection(db, 'blockedDates')),
+    getDoc(doc(db, 'fees', 'current')),
+    getDocs(query(collection(db, 'notificationLogs'), orderBy('createdAt', 'desc'))).catch(() => null),
+  ]);
+  return {
+    ok: true as const,
+    bookings: bookingsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BookingRecord, 'id'>) })),
+    blockedDates: datesSnap.docs.map((d) => ({
+      date: d.id,
+      ...(d.data() as Omit<BlockedDateEntry, 'date'>),
+    })),
+    fees: feesSnap.exists() ? (feesSnap.data() as FeesConfig) : FALLBACK_FEES,
+    notificationLogs: logsSnap ? logsSnap.docs.slice(0, 30).map((d) => d.data()) : [],
+  };
+}
+
 export async function fetchAdminDashboard(token: string) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl('/api/admin/bookings'), {
-    headers: { Authorization: `Bearer ${authToken}` },
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || 'Unauthorized');
-  return json as {
-    ok: true;
-    bookings: BookingRecord[];
-    blockedDates: BlockedDateEntry[];
-    fees: FeesConfig;
-    notificationLogs: Array<Record<string, unknown>>;
-  };
+  try {
+    const res = await fetch(apiUrl('/api/admin/bookings'), {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const json = await safeJson<{
+      ok: true;
+      bookings: BookingRecord[];
+      blockedDates: BlockedDateEntry[];
+      fees: FeesConfig;
+      notificationLogs: Array<Record<string, unknown>>;
+      message?: string;
+    }>(res);
+    if (res.ok && json) return json;
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(json?.message || 'Unauthorized');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Unauthorized') throw err;
+  }
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    return fetchAdminDashboardFromFirestore();
+  }
+  throw new Error('Admin backend unreachable');
 }
 
 export async function adminUpdateBookingStatus(
@@ -522,17 +651,51 @@ export async function adminUpdateBookingStatus(
   status: BookingRecord['status']
 ) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl(`/api/admin/bookings/${encodeURIComponent(bookingId)}/status`), {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
-    body: JSON.stringify({ status }),
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || 'Status update failed');
-  return json;
+  try {
+    const res = await fetch(apiUrl(`/api/admin/bookings/${encodeURIComponent(bookingId)}/status`), {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ status }),
+    });
+    const json = await safeJson<{ ok?: boolean; message?: string }>(res);
+    if (res.ok && json) return json;
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(json?.message || 'Status update failed');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Status update failed') throw err;
+  }
+
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    const firestore = db;
+    await runTransaction(firestore, async (tx) => {
+      const bookingRef = doc(firestore, 'bookings', bookingId);
+      const bookingSnap = await tx.get(bookingRef);
+      if (!bookingSnap.exists()) throw new Error('Booking not found');
+      const booking = bookingSnap.data() as BookingRecord;
+      tx.set(bookingRef, { ...booking, status, updatedAt: new Date().toISOString() });
+      for (const fn of booking.functionDates || []) {
+        const dateRef = doc(firestore, 'blockedDates', fn.date);
+        if (status === 'cancelled') {
+          tx.delete(dateRef);
+        } else {
+          tx.set(dateRef, {
+            date: fn.date,
+            status: status === 'confirmed' ? 'confirmed' : 'pending',
+            bookingId,
+            ceremony: fn.ceremonyLabel,
+            reason: `${fn.ceremonyLabel} (${status})`,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    });
+    return { ok: true };
+  }
+  throw new Error('Status update failed');
 }
 
 export async function adminToggleBlockedDate(
@@ -540,41 +703,93 @@ export async function adminToggleBlockedDate(
   payload: { date: string; blocked: boolean; reason?: string }
 ) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl('/api/admin/blocked-dates'), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || 'Failed to update date');
-  return json;
+  try {
+    const res = await fetch(apiUrl('/api/admin/blocked-dates'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const json = await safeJson<{ ok?: boolean; message?: string }>(res);
+    if (res.ok && json) return json;
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(json?.message || 'Failed to update date');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Failed to update date') throw err;
+  }
+
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    const dateRef = doc(db, 'blockedDates', payload.date);
+    if (payload.blocked) {
+      await setDoc(dateRef, {
+        date: payload.date,
+        status: 'blocked',
+        reason: payload.reason || 'Offline Studio Booking',
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      await deleteDoc(dateRef);
+    }
+    return { ok: true };
+  }
+  throw new Error('Failed to update date');
 }
 
 export async function adminSaveFees(token: string, fees: FeesConfig) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl('/api/admin/fees'), {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
-    body: JSON.stringify(fees),
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || 'Failed to save fees');
-  return json as { ok: true; fees: FeesConfig };
+  try {
+    const res = await fetch(apiUrl('/api/admin/fees'), {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(fees),
+    });
+    const json = await safeJson<{ ok: true; fees: FeesConfig; message?: string }>(res);
+    if (res.ok && json) return json;
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(json?.message || 'Failed to save fees');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Failed to save fees') throw err;
+  }
+
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    const updated: FeesConfig = {
+      ...fees,
+      version: Number(fees.version || 1) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'fees', 'current'), updated);
+    return { ok: true as const, fees: updated };
+  }
+  throw new Error('Failed to save fees');
 }
 
 export async function adminDownloadCsv(token: string) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl('/api/admin/bookings.csv'), {
-    headers: { Authorization: `Bearer ${authToken}` },
-  });
-  if (!res.ok) throw new Error('Failed to export CSV');
-  const blob = await res.blob();
+  let csvText = '';
+  try {
+    const res = await fetch(apiUrl('/api/admin/bookings.csv'), {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.toLowerCase().includes('text/csv')) {
+      csvText = await res.text();
+    }
+  } catch {
+    // Fallback to Firestore below
+  }
+  if (!csvText && isFirebaseConfigured && db && auth?.currentUser) {
+    const dash = await fetchAdminDashboardFromFirestore();
+    csvText = buildBookingsCsvClient(dash.bookings);
+  }
+  if (!csvText) throw new Error('Failed to export CSV');
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -597,17 +812,41 @@ export async function adminUpdateMedia(
   }
 ) {
   const authToken = await getFreshAdminToken(token);
-  const res = await fetch(apiUrl(`/api/admin/media/${encodeURIComponent(id)}`), {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || 'Media update failed');
-  return json;
+  try {
+    const res = await fetch(apiUrl(`/api/admin/media/${encodeURIComponent(id)}`), {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const json = await safeJson<{ ok?: boolean; message?: string }>(res);
+    if (res.ok && json) return json;
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(json?.message || 'Media update failed');
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Media update failed') throw err;
+  }
+
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    const colName = payload.kind === 'video' ? 'videos' : 'mediaMeta';
+    const ref = doc(db, colName, id);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
+    await setDoc(ref, {
+      ...prev,
+      id,
+      ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
+      ...(payload.featured !== undefined ? { featured: payload.featured } : {}),
+      ...(payload.order !== undefined ? { order: payload.order } : {}),
+      ...(payload.category !== undefined ? { category: payload.category } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true };
+  }
+  throw new Error('Media update failed');
 }
 
 export async function adminSyncYoutubeNow(token: string) {

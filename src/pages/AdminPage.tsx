@@ -27,6 +27,8 @@ import {
   fetchAdminDashboard,
   formatINR,
   getSavedAdminSession,
+  isAdminEmailVerified,
+  sendAdminVerificationEmail,
   STUDIO,
 } from '../lib/api';
 import { isFirebaseConfigured } from '../lib/firebase';
@@ -53,10 +55,13 @@ export function AdminPage() {
   const [blockReasonInput, setBlockReasonInput] = useState('Offline Studio Booking');
   const [feedback, setFeedback] = useState('');
   const [loading, setLoading] = useState(false);
+  const [emailUnverified, setEmailUnverified] = useState(false);
 
   async function loadDashboard(activeSession: { token: string; email: string }) {
     setLoading(true);
     try {
+      const verified = await isAdminEmailVerified();
+      setEmailUnverified(!verified);
       const data = await fetchAdminDashboard(activeSession.token);
       setBookings(data.bookings);
       setBlockedDates(data.blockedDates);
@@ -290,6 +295,43 @@ export function AdminPage() {
             Media ({allPhotos.length + allVideos.length})
           </button>
         </div>
+
+        {emailUnverified && (
+          <div
+            className="panel"
+            style={{
+              padding: '0.85rem 1.1rem',
+              marginBottom: '1.2rem',
+              borderColor: '#ff9d8f',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+            }}
+          >
+            <span style={{ color: '#ff9d8f', fontSize: '0.88rem' }}>
+              Aapka Firebase email verified nahi hai — Firestore write permissions ke liye email verify karein.
+            </span>
+            <button
+              type="button"
+              className="btn btn-gold btn-sm"
+              onClick={() => {
+                void sendAdminVerificationEmail()
+                  .then(() =>
+                    setFeedback(
+                      'Verification email bhej diya gaya hai. Inbox me link click karne ke baad logout karke dobara login karein.'
+                    )
+                  )
+                  .catch((err) =>
+                    setFeedback(err instanceof Error ? err.message : 'Verification email failed')
+                  );
+              }}
+            >
+              Send Verification Email
+            </button>
+          </div>
+        )}
 
         {feedback && (
           <div
