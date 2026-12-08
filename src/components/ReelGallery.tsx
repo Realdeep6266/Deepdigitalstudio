@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Play, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, Play, Sparkles, X } from 'lucide-react';
 import type { MediaItem } from '../types/studio';
 import { STUDIO } from '../lib/api';
 import { useStudio } from '../context/StudioContext';
@@ -15,12 +15,13 @@ interface ReelGalleryProps {
 
 const FILTER_CHIPS = [
   { key: 'all', label: 'All' },
+  { key: 'instagram', label: 'Instagram Reels' },
+  { key: 'reels', label: 'All Reels' },
+  { key: 'films', label: 'Wedding Films' },
   { key: 'haldi', label: 'Haldi' },
   { key: 'mehndi', label: 'Mehndi' },
   { key: 'wedding', label: 'Wedding' },
   { key: 'pre-wedding', label: 'Pre-Wedding' },
-  { key: 'films', label: 'Films' },
-  { key: 'reels', label: 'Reels' },
 ];
 
 export function ReelGallery({
@@ -47,14 +48,21 @@ export function ReelGallery({
       return maxItems ? films.slice(0, maxItems) : films;
     }
 
-    const reels = videos.filter((v) => v.isShort || v.category === 'reels');
-    const films = videos.filter((v) => !v.isShort && v.category !== 'reels');
+    const ytReels = videos.filter(
+      (v) => v.platform !== 'instagram' && (v.isShort || v.category === 'reels')
+    );
+    const igReels = videos.filter((v) => v.platform === 'instagram');
+    const films = videos.filter(
+      (v) => v.platform !== 'instagram' && !v.isShort && v.category !== 'reels'
+    );
 
     let list: MediaItem[] = [];
     if (filter === 'all') {
-      list = [...reels, ...films.slice(0, 6), ...photos];
+      list = [...ytReels, ...igReels.slice(0, 6), ...films.slice(0, 6), ...photos];
+    } else if (filter === 'instagram') {
+      list = igReels;
     } else if (filter === 'reels') {
-      list = reels;
+      list = [...ytReels, ...igReels];
     } else if (filter === 'films') {
       list = films;
     } else if (filter === 'haldi') {
@@ -183,8 +191,10 @@ export function ReelGallery({
                   <h3>{item.title}</h3>
                   <span className="reel-tag">
                     {item.type === 'video'
-                      ? item.isShort
-                        ? 'Reel'
+                      ? item.platform === 'instagram'
+                        ? 'Instagram Reel'
+                        : item.isShort
+                        ? 'YouTube Reel'
                         : 'Film'
                       : item.category}
                   </span>
@@ -259,20 +269,38 @@ export function ReelGallery({
 
             <div className="fs-media-box">
               {activeItem.type === 'video' ? (
-                <iframe
-                  key={activeItem.id}
-                  src={`https://www.youtube-nocookie.com/embed/${activeItem.youtubeId || activeItem.id}?autoplay=1&rel=0`}
-                  title={activeItem.title}
-                  loading="lazy"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  style={{
-                    width: '100%',
-                    height: activeItem.isShort ? 'min(74svh, 640px)' : 'min(62svh, 500px)',
-                    border: 0,
-                    display: 'block',
-                  }}
-                />
+                activeItem.platform === 'instagram' ? (
+                  <iframe
+                    key={activeItem.id}
+                    src={activeItem.url}
+                    title={activeItem.title}
+                    loading="lazy"
+                    allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+                    allowFullScreen
+                    style={{
+                      width: '100%',
+                      height: 'min(74svh, 640px)',
+                      border: 0,
+                      display: 'block',
+                      background: '#fff',
+                    }}
+                  />
+                ) : (
+                  <iframe
+                    key={activeItem.id}
+                    src={`https://www.youtube-nocookie.com/embed/${activeItem.youtubeId || activeItem.id}?autoplay=1&rel=0`}
+                    title={activeItem.title}
+                    loading="lazy"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    style={{
+                      width: '100%',
+                      height: activeItem.isShort ? 'min(74svh, 640px)' : 'min(62svh, 500px)',
+                      border: 0,
+                      display: 'block',
+                    }}
+                  />
+                )
               ) : (
                 <img src={activeItem.url} alt={activeItem.title} />
               )}
@@ -298,16 +326,29 @@ export function ReelGallery({
                 <ChevronLeft size={16} /> Prev
               </button>
 
-              <a
-                className="btn btn-gold btn-sm"
-                href={`https://wa.me/${STUDIO.whatsappNumber}?text=${encodeURIComponent(
-                  `Namaste Deep Digital Studio! Mujhe "${activeItem.title}" jaisi wedding coverage chahiye.`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <Sparkles size={14} /> Book Similar
-              </a>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {activeItem.externalUrl && (
+                  <a
+                    className="btn btn-ghost btn-sm"
+                    href={activeItem.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <ExternalLink size={14} />{' '}
+                    {activeItem.platform === 'instagram' ? 'Open on Instagram' : 'Open on YouTube'}
+                  </a>
+                )}
+                <a
+                  className="btn btn-gold btn-sm"
+                  href={`https://wa.me/${STUDIO.whatsappNumber}?text=${encodeURIComponent(
+                    `Namaste Deep Digital Studio! Mujhe "${activeItem.title}" jaisi wedding coverage chahiye.`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Sparkles size={14} /> Book Similar
+                </a>
+              </div>
 
               <button
                 type="button"

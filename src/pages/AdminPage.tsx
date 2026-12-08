@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  adminAddVideoOrReel,
   adminDownloadCsv,
   adminLogin,
   adminLogout,
@@ -31,6 +32,7 @@ import {
   sendAdminVerificationEmail,
   STUDIO,
 } from '../lib/api';
+import { parseVideoOrReelUrl } from '../lib/mediaCatalog';
 import { isFirebaseConfigured } from '../lib/firebase';
 import { useStudio } from '../context/StudioContext';
 import type { BlockedDateEntry, BookingRecord, FeesConfig, MediaItem } from '../types/studio';
@@ -53,6 +55,8 @@ export function AdminPage() {
 
   const [blockDateInput, setBlockDateInput] = useState('');
   const [blockReasonInput, setBlockReasonInput] = useState('Offline Studio Booking');
+  const [newMediaUrl, setNewMediaUrl] = useState('');
+  const [newMediaTitle, setNewMediaTitle] = useState('');
   const [feedback, setFeedback] = useState('');
   const [loading, setLoading] = useState(false);
   const [emailUnverified, setEmailUnverified] = useState(false);
@@ -176,6 +180,26 @@ export function AdminPage() {
       setFeedback(`Synced ${res.totalVideos} YouTube videos from @Deepunfilterd.`);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'YouTube sync failed');
+    }
+  }
+
+  async function handleAddMediaUrl(e: React.FormEvent) {
+    e.preventDefault();
+    setFeedback('');
+    const parsed = parseVideoOrReelUrl(newMediaUrl, { title: newMediaTitle });
+    if (!parsed) {
+      setFeedback('Valid YouTube Video/Short ya Instagram Reel URL paste karein.');
+      return;
+    }
+    try {
+      await adminAddVideoOrReel(parsed);
+      setNewMediaUrl('');
+      setNewMediaTitle('');
+      setFeedback(
+        `${parsed.platform === 'instagram' ? 'Instagram Reel' : 'YouTube Video'} "${parsed.title}" live website me add ho gaya!`
+      );
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to add video/reel');
     }
   }
 
@@ -700,9 +724,9 @@ export function AdminPage() {
               }}
             >
               <div>
-                <h3>Gallery Photos &amp; YouTube Videos</h3>
+                <h3>Gallery Photos, YouTube &amp; Instagram Reels</h3>
                 <p style={{ fontSize: '0.85rem', color: 'var(--muted)', margin: 0 }}>
-                  Har photo aur video ko Hide, Feature, ya Reorder karein (Firestore me live save hota hai).
+                  Har photo, YouTube video aur Instagram reel ko Hide, Feature, Reorder ya naya link add karein.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -736,6 +760,44 @@ export function AdminPage() {
                 </button>
               </div>
             </div>
+
+            <form
+              onSubmit={handleAddMediaUrl}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                gap: '0.65rem',
+                alignItems: 'end',
+                padding: '0.85rem',
+                marginBottom: '1rem',
+                borderRadius: 12,
+                border: 'var(--hair)',
+                background: 'rgba(255,255,255,0.03)',
+              }}
+            >
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="add-media-url">YouTube / Instagram Reel Link</label>
+                <input
+                  id="add-media-url"
+                  placeholder="https://www.instagram.com/reel/... ya youtube.com/watch?v=..."
+                  value={newMediaUrl}
+                  onChange={(e) => setNewMediaUrl(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor="add-media-title">Title / Caption (Optional)</label>
+                <input
+                  id="add-media-title"
+                  placeholder="e.g., Rewa Wedding Teaser 2026"
+                  value={newMediaTitle}
+                  onChange={(e) => setNewMediaTitle(e.target.value)}
+                />
+              </div>
+              <button type="submit" className="btn btn-gold btn-sm" style={{ height: 42 }}>
+                + Add Video / Reel
+              </button>
+            </form>
 
             {(() => {
               const rows =
@@ -795,7 +857,7 @@ export function AdminPage() {
                             {item.title}
                           </div>
                           <div style={{ fontSize: '0.74rem', color: 'var(--muted)', overflowWrap: 'anywhere' }}>
-                            {item.type.toUpperCase()} · {item.category} · #{item.order ?? idx + 1}
+                            {(item.platform || item.type).toUpperCase()} · {item.category} · #{item.order ?? idx + 1}
                             {item.featured ? ' · FEATURED' : ''}
                             {item.hidden ? ' · HIDDEN' : ''}
                           </div>

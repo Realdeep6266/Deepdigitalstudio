@@ -7,7 +7,11 @@ import { ReelGallery } from '../components/ReelGallery';
 import { BookingCalendarModal } from '../components/BookingCalendarModal';
 
 export function HomePage() {
-  const { fees, blockedMap, visiblePhotos, visibleReels, visibleFilms } = useStudio();
+  const { fees, blockedMap, visiblePhotos, visibleReels, visibleInstagramReels, visibleFilms } = useStudio();
+  const totalVideoCount = Math.max(
+    35,
+    visibleReels.length + visibleInstagramReels.length + visibleFilms.length
+  );
   const navigate = useNavigate();
 
   const [quickCeremony, setQuickCeremony] = useState('shaadi');
@@ -111,7 +115,7 @@ export function HomePage() {
               </Link>
             </div>
             <div className="hero-meta">
-              <span>27+ Wedding Films &amp; Reels</span>
+              <span>{totalVideoCount}+ Wedding Films &amp; Reels</span>
               <span>Drone Coverage</span>
               <span>Candid + Traditional</span>
             </div>
@@ -361,6 +365,41 @@ export function HomePage() {
         </div>
       </section>
 
+      {/* Instagram Reels (@deepdigitalstudio_rewa) */}
+      <section className="sec" id="instagram-reels" style={{ paddingTop: 0 }}>
+        <div className="wrap">
+          <div className="sec-head">
+            <div>
+              <span className="eyebrow">Instagram Reels · @deepdigitalstudio_rewa</span>
+              <h2>
+                Latest on <span className="it">Instagram</span>
+              </h2>
+            </div>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <a
+                className="btn btn-ghost btn-sm"
+                href={STUDIO.instagram}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Follow @deepdigitalstudio_rewa
+              </a>
+              <Link className="btn btn-gold btn-sm" to="/portfolio">
+                View All {visibleInstagramReels.length} Reels
+              </Link>
+            </div>
+          </div>
+
+          <ReelGallery
+            videos={visibleInstagramReels}
+            photos={[]}
+            showFilters={false}
+            layoutMode="reels-only"
+            maxItems={4}
+          />
+        </div>
+      </section>
+
       {/* Packages Preview */}
       <section className="sec" id="packages">
         <div className="wrap">
@@ -439,8 +478,8 @@ export function HomePage() {
       <section className="sec stats">
         <div className="wrap grid-4">
           <div className="stat">
-            <b>27+</b>
-            <span>YouTube Films &amp; Reels</span>
+            <b>{totalVideoCount}+</b>
+            <span>YouTube &amp; Insta Reels</span>
           </div>
           <div className="stat">
             <b>4K + Drone</b>

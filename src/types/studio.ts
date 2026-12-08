@@ -85,6 +85,7 @@ export interface BookingRecord {
 export interface MediaItem {
   id: string;
   type: 'photo' | 'video';
+  platform?: 'youtube' | 'instagram';
   title: string;
   category: string;
   url: string;
@@ -94,6 +95,8 @@ export interface MediaItem {
   isShort?: boolean;
   duration?: string;
   youtubeId?: string;
+  instagramCode?: string;
+  externalUrl?: string;
   hidden?: boolean;
   featured?: boolean;
   order?: number;
@@ -101,11 +104,14 @@ export interface MediaItem {
 
 export interface VideoRecord {
   id: string;
+  platform?: 'youtube' | 'instagram';
   title: string;
   thumbnail: string;
   duration: string;
   isShort: boolean;
   category: string;
+  instagramCode?: string;
+  externalUrl?: string;
   publishedAt?: string;
   hidden?: boolean;
   featured?: boolean;

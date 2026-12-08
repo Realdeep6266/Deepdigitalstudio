@@ -16,6 +16,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import { auth, db, isFirebaseConfigured } from './firebase';
+import { FALLBACK_VIDEOS, mergeCatalogVideos } from './mediaCatalog';
 import type {
   AssetsManifest,
   BlockedDateEntry,
@@ -334,22 +335,23 @@ export function subscribeLiveStudioData(callbacks: {
     const unsubVideos = onSnapshot(
       collection(db, 'videos'),
       (snap) => {
-        if (snap.empty) {
-          void fetchMediaCatalog().then((catalog) => {
-            if (active && catalog.videos.length > 0 && latestVideos.length === 0) {
-              latestVideos = catalog.videos;
-              callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
-            }
-          });
-        }
-        latestVideos = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<VideoRecord, 'id'>) }))
-          .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
-        callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
+        latestVideos = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<VideoRecord, 'id'>),
+        }));
+        callbacks.onMediaCatalog?.({
+          videos: mergeCatalogVideos(latestVideos),
+          mediaMeta: latestMeta,
+        });
       },
       () => {
         void fetchMediaCatalog().then((catalog) => {
-          if (active) callbacks.onMediaCatalog?.(catalog);
+          if (active) {
+            callbacks.onMediaCatalog?.({
+              videos: mergeCatalogVideos(catalog.videos),
+              mediaMeta: catalog.mediaMeta,
+            });
+          }
         });
       }
     );
@@ -834,7 +836,9 @@ export async function adminUpdateMedia(
     const colName = payload.kind === 'video' ? 'videos' : 'mediaMeta';
     const ref = doc(db, colName, id);
     const snap = await getDoc(ref);
-    const prev = snap.exists() ? snap.data() : {};
+    const fallbackBase =
+      payload.kind === 'video' ? FALLBACK_VIDEOS.find((v) => v.id === id) || {} : {};
+    const prev = snap.exists() ? snap.data() : fallbackBase;
     await setDoc(ref, {
       ...prev,
       id,
@@ -847,6 +851,18 @@ export async function adminUpdateMedia(
     return { ok: true };
   }
   throw new Error('Media update failed');
+}
+
+export async function adminAddVideoOrReel(video: VideoRecord) {
+  if (isFirebaseConfigured && db && auth?.currentUser) {
+    const ref = doc(db, 'videos', video.id);
+    await setDoc(ref, {
+      ...video,
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true };
+  }
+  throw new Error('Firebase Admin login required to save new video/reel');
 }
 
 export async function adminSyncYoutubeNow(token: string) {

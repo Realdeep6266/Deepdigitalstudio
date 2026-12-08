@@ -4,6 +4,7 @@ import {
   fetchAssetsManifest,
   subscribeLiveStudioData,
 } from '../lib/api';
+import { mergeCatalogVideos } from '../lib/mediaCatalog';
 import type {
   AssetsManifest,
   BlockedDateEntry,
@@ -22,6 +23,7 @@ interface StudioContextValue {
   allVideos: MediaItem[];
   visiblePhotos: MediaItem[];
   visibleReels: MediaItem[];
+  visibleInstagramReels: MediaItem[];
   visibleFilms: MediaItem[];
   manifestLoaded: boolean;
   isLiveReady: boolean;
@@ -36,6 +38,7 @@ const StudioContext = createContext<StudioContextValue>({
   allVideos: [],
   visiblePhotos: [],
   visibleReels: [],
+  visibleInstagramReels: [],
   visibleFilms: [],
   manifestLoaded: false,
   isLiveReady: false,
@@ -50,7 +53,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     photos: [],
     videos: [],
   });
-  const [rawVideos, setRawVideos] = useState<VideoRecord[]>([]);
+  const [rawVideos, setRawVideos] = useState<VideoRecord[]>(() => mergeCatalogVideos([]));
   const [mediaMeta, setMediaMeta] = useState<Record<string, MediaMetaOverride>>({});
   const [manifestLoaded, setManifestLoaded] = useState(false);
   const [isLiveReady, setIsLiveReady] = useState(false);
@@ -69,7 +72,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setIsLiveReady(true);
       },
       onMediaCatalog: ({ videos, mediaMeta: nextMeta }) => {
-        setRawVideos(videos);
+        setRawVideos(mergeCatalogVideos(videos));
         setMediaMeta(nextMeta);
       },
     });
@@ -106,21 +109,35 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const allVideos = useMemo(() => {
     return rawVideos
-      .map((v, idx) => ({
-        id: v.id,
-        type: 'video' as const,
-        title: v.title,
-        category: v.category || (v.isShort ? 'reels' : 'films'),
-        url: `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0`,
-        thumbUrl: v.thumbnail,
-        posterUrl: v.thumbnail,
-        youtubeId: v.id,
-        isShort: Boolean(v.isShort),
-        duration: v.duration || '',
-        hidden: Boolean(v.hidden),
-        featured: Boolean(v.featured),
-        order: v.order ?? idx + 1,
-      }))
+      .map((v, idx) => {
+        const isIg =
+          v.platform === 'instagram' || Boolean(v.instagramCode) || v.id.startsWith('ig-');
+        const igCode = v.instagramCode || (v.id.startsWith('ig-') ? v.id.slice(3) : '');
+        return {
+          id: v.id,
+          type: 'video' as const,
+          platform: (isIg ? 'instagram' : 'youtube') as 'instagram' | 'youtube',
+          title: v.title,
+          category: v.category || (isIg ? 'instagram' : v.isShort ? 'reels' : 'films'),
+          url: isIg
+            ? `https://www.instagram.com/reel/${igCode}/embed/`
+            : `https://www.youtube-nocookie.com/embed/${v.id}?autoplay=1&rel=0`,
+          thumbUrl: v.thumbnail,
+          posterUrl: v.thumbnail,
+          youtubeId: isIg ? undefined : v.id,
+          instagramCode: isIg ? igCode : undefined,
+          externalUrl:
+            v.externalUrl ||
+            (isIg
+              ? `https://www.instagram.com/deepdigitalstudio_rewa/reel/${igCode}/`
+              : `https://www.youtube.com/watch?v=${v.id}`),
+          isShort: isIg ? true : Boolean(v.isShort),
+          duration: v.duration || (isIg ? 'IG Reel' : ''),
+          hidden: Boolean(v.hidden),
+          featured: Boolean(v.featured),
+          order: v.order ?? idx + 1,
+        };
+      })
       .sort((a, b) => {
         if (Boolean(b.featured) !== Boolean(a.featured)) return b.featured ? 1 : -1;
         return Number(a.order ?? 999) - Number(b.order ?? 999);
@@ -133,12 +150,30 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const visibleReels = useMemo(
-    () => allVideos.filter((v) => !v.hidden && (v.isShort || v.category === 'reels')),
+    () =>
+      allVideos.filter(
+        (v) =>
+          !v.hidden &&
+          v.platform !== 'instagram' &&
+          (v.isShort || v.category === 'reels')
+      ),
+    [allVideos]
+  );
+
+  const visibleInstagramReels = useMemo(
+    () => allVideos.filter((v) => !v.hidden && v.platform === 'instagram'),
     [allVideos]
   );
 
   const visibleFilms = useMemo(
-    () => allVideos.filter((v) => !v.hidden && !v.isShort && v.category !== 'reels'),
+    () =>
+      allVideos.filter(
+        (v) =>
+          !v.hidden &&
+          v.platform !== 'instagram' &&
+          !v.isShort &&
+          v.category !== 'reels'
+      ),
     [allVideos]
   );
 
@@ -153,6 +188,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         allVideos,
         visiblePhotos,
         visibleReels,
+        visibleInstagramReels,
         visibleFilms,
         manifestLoaded,
         isLiveReady,
