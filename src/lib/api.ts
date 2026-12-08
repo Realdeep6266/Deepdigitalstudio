@@ -218,31 +218,56 @@ export async function fetchAssetsManifest(): Promise<AssetsManifest> {
   return res.json();
 }
 
+async function safeJson<T>(res: Response): Promise<T | null> {
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.toLowerCase().includes('application/json')) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchFees(): Promise<FeesConfig> {
-  const res = await fetch(apiUrl('/api/fees'));
-  if (!res.ok) return FALLBACK_FEES;
-  const json = await res.json();
-  return json.fees || FALLBACK_FEES;
+  try {
+    const res = await fetch(apiUrl('/api/fees'));
+    if (!res.ok) return FALLBACK_FEES;
+    const json = await safeJson<{ fees?: FeesConfig }>(res);
+    return json?.fees || FALLBACK_FEES;
+  } catch {
+    return FALLBACK_FEES;
+  }
 }
 
 export async function fetchBlockedDates(): Promise<BlockedDateEntry[]> {
-  const res = await fetch(apiUrl('/api/availability'));
-  if (!res.ok) return [];
-  const json = await res.json();
-  return json.blockedDates || [];
+  try {
+    const res = await fetch(apiUrl('/api/availability'));
+    if (!res.ok) return [];
+    const json = await safeJson<{ blockedDates?: BlockedDateEntry[] }>(res);
+    return json?.blockedDates || [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchMediaCatalog(): Promise<{
   videos: VideoRecord[];
   mediaMeta: Record<string, MediaMetaOverride>;
 }> {
-  const res = await fetch(apiUrl('/api/media'));
-  if (!res.ok) return { videos: [], mediaMeta: {} };
-  const json = await res.json();
-  return {
-    videos: json.videos || [],
-    mediaMeta: json.mediaMeta || {},
-  };
+  try {
+    const res = await fetch(apiUrl('/api/media'));
+    if (!res.ok) return { videos: [], mediaMeta: {} };
+    const json = await safeJson<{
+      videos?: VideoRecord[];
+      mediaMeta?: Record<string, MediaMetaOverride>;
+    }>(res);
+    return {
+      videos: json?.videos || [],
+      mediaMeta: json?.mediaMeta || {},
+    };
+  } catch {
+    return { videos: [], mediaMeta: {} };
+  }
 }
 
 /**
@@ -258,35 +283,75 @@ export function subscribeLiveStudioData(callbacks: {
   }) => void;
 }): () => void {
   if (isFirebaseConfigured && db) {
-    const unsubDates = onSnapshot(collection(db, 'blockedDates'), (snap) => {
-      const list: BlockedDateEntry[] = snap.docs.map((d) => ({
-        date: d.id,
-        ...(d.data() as Omit<BlockedDateEntry, 'date'>),
-      }));
-      callbacks.onBlockedDates(list);
-    });
-    const unsubFees = onSnapshot(doc(db, 'fees', 'current'), (snap) => {
-      if (snap.exists()) {
-        callbacks.onFees(snap.data() as FeesConfig);
-      } else {
-        callbacks.onFees(FALLBACK_FEES);
+    let active = true;
+    const unsubDates = onSnapshot(
+      collection(db, 'blockedDates'),
+      (snap) => {
+        const list: BlockedDateEntry[] = snap.docs.map((d) => ({
+          date: d.id,
+          ...(d.data() as Omit<BlockedDateEntry, 'date'>),
+        }));
+        callbacks.onBlockedDates(list);
+      },
+      () => {
+        void fetchBlockedDates().then((dates) => {
+          if (active) callbacks.onBlockedDates(dates);
+        });
       }
-    });
+    );
+    const unsubFees = onSnapshot(
+      doc(db, 'fees', 'current'),
+      (snap) => {
+        if (snap.exists()) {
+          callbacks.onFees(snap.data() as FeesConfig);
+        } else {
+          callbacks.onFees(FALLBACK_FEES);
+        }
+      },
+      () => {
+        void fetchFees().then((fees) => {
+          if (active) callbacks.onFees(fees);
+        });
+      }
+    );
     let latestVideos: VideoRecord[] = [];
     let latestMeta: Record<string, MediaMetaOverride> = {};
-    const unsubVideos = onSnapshot(collection(db, 'videos'), (snap) => {
-      latestVideos = snap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<VideoRecord, 'id'>) }))
-        .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
-      callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
-    });
-    const unsubMeta = onSnapshot(collection(db, 'mediaMeta'), (snap) => {
-      latestMeta = Object.fromEntries(
-        snap.docs.map((d) => [d.id, d.data() as MediaMetaOverride])
-      );
-      callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
-    });
+    const unsubVideos = onSnapshot(
+      collection(db, 'videos'),
+      (snap) => {
+        if (snap.empty) {
+          void fetchMediaCatalog().then((catalog) => {
+            if (active && catalog.videos.length > 0 && latestVideos.length === 0) {
+              latestVideos = catalog.videos;
+              callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
+            }
+          });
+        }
+        latestVideos = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<VideoRecord, 'id'>) }))
+          .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
+        callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
+      },
+      () => {
+        void fetchMediaCatalog().then((catalog) => {
+          if (active) callbacks.onMediaCatalog?.(catalog);
+        });
+      }
+    );
+    const unsubMeta = onSnapshot(
+      collection(db, 'mediaMeta'),
+      (snap) => {
+        latestMeta = Object.fromEntries(
+          snap.docs.map((d) => [d.id, d.data() as MediaMetaOverride])
+        );
+        callbacks.onMediaCatalog?.({ videos: latestVideos, mediaMeta: latestMeta });
+      },
+      () => {
+        // Ignore mediaMeta listener errors and keep existing overrides
+      }
+    );
     return () => {
+      active = false;
       unsubDates();
       unsubFees();
       unsubVideos();
